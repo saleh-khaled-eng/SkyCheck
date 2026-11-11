@@ -1,0 +1,24 @@
+# SkyCheck ACL (copy to acl). See docs/message-format.md
+
+user vib1
+topic write skycheck/vib/#
+topic write skycheck/status/vib1
+topic read  skycheck/cmd/run
+
+user snd1
+topic write skycheck/snd/#
+topic write skycheck/cmd/start
+topic write skycheck/status/snd1
+topic read  skycheck/cmd/run
+topic read  skycheck/decision
+topic read  skycheck/weather
+
+user fog
+topic readwrite skycheck/#
+
+user cloud
+topic read skycheck/decision
+topic read skycheck/weather
+topic read skycheck/vib/features
+topic read skycheck/snd/features
+topic read skycheck/status/#

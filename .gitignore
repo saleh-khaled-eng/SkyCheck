@@ -1,0 +1,42 @@
+# Secrets (never commit)
+secrets.h
+.env
+*.env
+passwd
+*.passwd
+*.key
+*.pem
+*.crt
+*.csr
+*.srl
+fog/broker/certs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Arduino / PlatformIO
+.pio/
+build/
+*.bin
+*.elf
+
+# ArduPilot SITL
+logs/
+terrain/
+eeprom.bin
+mav.parm
+mav.tlog*
+
+# Large data (keep small samples only)
+data/raw/*.wav
+data/raw/*.bin
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

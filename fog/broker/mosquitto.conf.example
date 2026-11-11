@@ -1,0 +1,16 @@
+# SkyCheck Mosquitto config (copy to mosquitto.conf and fix paths)
+per_listener_settings true
+
+listener 8883
+protocol mqtt
+cafile   certs/ca.crt
+certfile certs/server.crt
+keyfile  certs/server.key
+tls_version tlsv1.2
+
+allow_anonymous false
+password_file passwd
+acl_file acl
+
+persistence true
+log_type all
