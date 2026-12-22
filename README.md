@@ -30,6 +30,21 @@ The drone is tied down, each motor is spun up, and SkyCheck answers one question
 - Motor lock: ArduPilot Lua arming check. Other flight controllers: fallback (status + disarm).
 - Before the drone arrives: a 4-fan rig (tape on one blade = fake fault) and ArduPilot SITL.
 
+## Final implementation (December 2026)
+
+The working system is in [`final/`](final/). It differs from the early plan above: one ESP32-S3 on the drone reads all sensors, and each motor is spun alone and compared with its own healthy baseline.
+
+| Folder | Content |
+|---|---|
+| `final/1_sensor_node/` | ESP32-S3 firmware (PlatformIO): 4 x MPU-6050, INMP441, DHT11, MAVLink to the Pixhawk |
+| `final/3_dashboard/` | Fog application, dashboard, broker setup, recorded data ([README](final/3_dashboard/README.md)) |
+
+Measured with propellers off, 15 % throttle, on one drone: 0 false alarms in 40 healthy motor results, every tape fault detected, and arming blocked on the real Pixhawk after NOT READY. The simple baseline ratio performed as well as the machine learning score.
+
+**Setup:** in `final/1_sensor_node/motor_node/include/` copy `wifi_secrets.example.h` to `wifi_secrets.h` and `mqtt_secrets.example.h` to `mqtt_secrets.h`. Then run `broker/make_passwords.py` and `broker/make_certs.py` in `final/3_dashboard/`; the second one creates `ca_cert.h`. Flash the board after that.
+
+An AI assistant (Claude) helped write and debug code and documents. The team chose the design, built the hardware and ran all tests.
+
 ## Repo layout
 
 | Folder | What goes here |

@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyCheck · Pre-flight Health</title>
+<!--
+  SkyCheck dashboard v2 (simple). Design notes, see REFERENCES.md:
+  - Calm grey screen, colour only when something is abnormal (ANSI/ISA-101 high-performance HMI).
+  - The answer first and biggest: READY / NOT READY (S. Few, Information Dashboard Design).
+  - Top strip shows the IoT architecture live: Edge -> Fog -> Cloud (NIST SP 500-325, IEEE 1934-2018).
+  - Motor positions follow ArduPilot Quad-X numbering (1 front-right, 2 back-left, 3 front-left, 4 back-right).
+-->
+<script>document.documentElement.dataset.theme=localStorage.getItem("theme")||"light"</script>
+<script src="/static/chart.umd.js"></script>
+<style>[hidden]{display:none!important}
+:root{
+  --bg:#eef0f2; --panel:#ffffff; --line:#d9dde2; --text:#1d2127; --muted:#667080; --soft:#f4f5f7;
+  --ok:#2e7d4f; --watch:#a77b00; --warn:#c2580a; --fault:#c0262d; --off:#9aa3ad;
+  --ok-bg:#e4f2e9; --fault-bg:#fbe5e6; --watch-bg:#fbf1cf; --warn-bg:#fde8d8;
+  --m1:#2a78d6; --m2:#1baf7a; --m3:#eda100; --m4:#4a3aa7; --accent:#2f6db3;
+}
+:root[data-theme="dark"]{
+  --bg:#14171a; --panel:#1d2125; --line:#30363d; --text:#e6e8eb; --muted:#97a0ab; --soft:#23282d;
+  --ok:#5cc184; --watch:#e0b83a; --warn:#f08a43; --fault:#f06a70; --off:#5d6670;
+  --ok-bg:#183024; --fault-bg:#3d1c1f; --watch-bg:#3a3217; --warn-bg:#3d2616;
+  --m1:#4a9cf5; --m2:#12a06e; --m3:#c98500; --m4:#7a52e0; --accent:#6ea3e6;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand b{font-size:19px;letter-spacing:.3px}
+.brand span{color:var(--muted);font-size:13px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--text);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:hover{filter:brightness(.96)}
+main{max-width:1180px;margin:0 auto;padding:18px 20px 28px;display:grid;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin:0 0 12px;font-weight:600}
+.meta{color:var(--muted);font-size:12px}
+.num{font-variant-numeric:tabular-nums}
+
+/* IoT pipeline strip */
+.pipe{display:grid;grid-template-columns:1fr 92px 1fr 92px 1fr;align-items:stretch}
+.stage{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--soft)}
+.stage .t{display:flex;align-items:center;gap:8px;font-weight:700}
+.stage .layer{font-size:11px;letter-spacing:.8px;color:var(--muted);font-weight:600}
+.stage .m{margin-top:6px;font-size:13px}
+.stage .m div{display:flex;justify-content:space-between;gap:8px}
+.stage .m div span:first-child{color:var(--muted)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--off);flex:none}
+.dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-bg)}
+.dot.bad{background:var(--fault);box-shadow:0 0 0 3px var(--fault-bg)}
+.link{display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;color:var(--muted);text-align:center}
+.link .proto{font-weight:700;color:var(--text);font-size:12px}
+.link .arrow{width:100%;height:2px;background:var(--line);position:relative;margin:6px 0;overflow:hidden}
+.link .arrow::after{content:"";position:absolute;right:0;top:-4px;border:5px solid transparent;border-left:7px solid var(--line)}
+.link.live .arrow i{position:absolute;top:0;left:-30%;width:30%;height:2px;background:var(--accent);animation:flow 1.6s linear infinite}
+@keyframes flow{to{left:100%}}
+
+/* verdict */
+#banner{display:flex;flex-wrap:wrap;gap:18px;align-items:center;border-width:2px}
+#verdict{font-size:44px;font-weight:800;letter-spacing:1px;min-width:290px}
+#banner.ready{border-color:var(--ok);background:var(--ok-bg)} #banner.ready #verdict{color:var(--ok)}
+#banner.notready{border-color:var(--fault);background:var(--fault-bg)} #banner.notready #verdict{color:var(--fault)}
+#banner.caution{border-color:var(--watch);background:var(--watch-bg)} #banner.caution #verdict{color:var(--watch)}
+#reasons{margin:6px 0 0;padding-left:18px}
+
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--soft)}
+.tile .big{font-size:26px;font-weight:700}
+.tile .unit{font-size:13px;color:var(--muted);font-weight:500}
+.tile.bad{border-color:var(--fault);background:var(--fault-bg)}
+.tile.watch{border-color:var(--watch);background:var(--watch-bg)}
+.tile.fc{grid-column:1/-1}
+.fct{width:100%;margin-top:8px;border-collapse:collapse;font-size:13px}
+.fct th,.fct td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--line)}
+.fct th:first-child,.fct td:first-child{text-align:left;color:var(--muted);font-weight:500}
+.fct td.over{color:var(--fault);font-weight:700}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;background:var(--panel)}
+
+/* drone */
+#drone{width:100%;max-width:420px;display:block;margin:0 auto}
+#drone text{font-family:inherit}
+.legend{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+
+/* animations: every one shows a real state (spinning, current flowing, fault, stopped) */
+.rotor{animation:spin .7s linear infinite;transform-box:fill-box;transform-origin:center}
+.flow{stroke-dasharray:3 13;stroke-linecap:round;animation:run .55s linear infinite}
+.ring{animation:ring 1.4s ease-out infinite;transform-box:fill-box;transform-origin:center}
+.shake{animation:shake .9s ease-in-out infinite}
+.pop{animation:pop .45s ease-out}
+#verdict.pulse{animation:glow 1.3s ease-in-out infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes run{to{stroke-dashoffset:-16}}
+@keyframes ring{from{transform:scale(1);opacity:.75}to{transform:scale(1.38);opacity:0}}
+@keyframes shake{0%,60%,100%{transform:translateX(0)}66%,80%{transform:translateX(-2.5px)}73%,87%{transform:translateX(2.5px)}}
+@keyframes pop{0%{transform:scale(.94);opacity:.3}60%{transform:scale(1.015)}100%{transform:scale(1);opacity:1}}
+@keyframes glow{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}}
+.steps{display:flex;gap:6px;margin-top:10px;max-width:560px}
+.steps div{flex:1;font-size:12px;color:var(--muted)}
+.steps i{display:block;height:6px;border-radius:3px;background:var(--line);margin-bottom:4px;overflow:hidden}
+.steps .done i{background:var(--ok)}
+.steps .now{color:var(--text);font-weight:600}
+.steps .now i::after{content:"";display:block;height:100%;width:40%;border-radius:3px;background:var(--accent);animation:slide 1.1s ease-in-out infinite alternate}
+@keyframes slide{to{transform:translateX(150%)}}
+.prep{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:20px}
+.prep ol{margin:0;padding-left:20px;display:grid;gap:7px}
+.auto{display:grid;gap:8px;align-content:start}
+.auto div{display:flex;gap:8px;align-items:center}
+.auto .mark{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--panel);background:var(--off);flex:none}
+.auto .y .mark{background:var(--ok)} .auto .n .mark{background:var(--fault)}
+.chart{position:relative;height:230px}
+.sensors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 20px}
+.sensors .wide{grid-column:1/-1}
+.sensors .head{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between}
+.sensors .head b{font-size:13px}
+.sensors .now{font-size:18px;font-weight:700}
+.sensors .key{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px}
+.sensors .key i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:4px}
+.sensors .plot{position:relative;height:130px;margin-top:4px}.sensors .wide .plot{height:400px}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600}
+.toast{position:fixed;bottom:18px;right:18px;background:var(--text);color:var(--bg);padding:9px 15px;border-radius:8px;display:none}
+dialog{margin:auto;max-width:460px;width:calc(100% - 32px);border:1px solid var(--line);border-top:6px solid var(--warn);border-radius:14px;padding:22px 24px;background:var(--panel);color:var(--text);box-shadow:0 18px 60px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+dialog h3{margin:0 0 10px;font-size:20px}
+dialog ul{margin:0 0 14px;padding-left:20px;display:grid;gap:8px;font-size:15px}
+dialog .btns{justify-content:flex-end;margin-top:6px}
+button.danger{background:var(--warn);border-color:var(--warn);color:#fff;font-weight:600}
+@media (max-width:900px){
+  .grid,.sensors,.prep{grid-template-columns:minmax(0,1fr)}
+  .pipe{grid-template-columns:1fr;gap:4px}
+  .link{flex-direction:row;gap:8px;padding:2px 0}.link .arrow{display:none}
+  #verdict{font-size:34px;min-width:0}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>SkyCheck</b><span>Drone motor &amp; propeller health check</span></div>
+  <div class="btns">
+    <button id="stopbtn" onclick="stopTest()" style="background:var(--fault);border-color:var(--fault);color:#fff;font-weight:700;font-size:17px;padding:12px 22px">STOP motors</button>
+    <button class="primary" onclick="startTest('pre')">Run pre-flight check</button>
+    <button onclick="startTest('post')">Run post-flight check</button>
+    <button onclick="saveBaseline()" title="Use the last 10 checks as each motor's healthy baseline">Save baseline</button>
+    <button id="themebtn" onclick="flipTheme()" aria-label="Switch between light and dark">Dark</button>
+    <form method="post" action="/logout" style="display:inline"><button>Log out</button></form>
+  </div>
+</header>
+
+<main>
+  <!-- 1. IoT architecture, live -->
+  <section class="panel">
+    <h2>IoT pipeline (live)</h2>
+    <div class="pipe">
+      <div class="stage">
+        <div class="layer">EDGE · ON THE DRONE</div>
+        <div class="t"><span class="dot" id="d-edge"></span>ESP32-S3 sensor nodes</div>
+        <div class="m" id="m-edge"></div>
+      </div>
+      <div class="link" id="l-mqtt"><span class="proto">MQTT</span><div class="arrow"><i></i></div><span id="l-mqtt-t">–</span></div>
+      <div class="stage">
+        <div class="layer">FOG · LAB LAPTOP</div>
+        <div class="t"><span class="dot" id="d-fog"></span>Broker + decision engine</div>
+        <div class="m" id="m-fog"></div>
+      </div>
+      <div class="link" id="l-http"><span class="proto">HTTPS</span><div class="arrow"><i></i></div><span id="l-http-t">–</span></div>
+      <div class="stage">
+        <div class="layer">CLOUD</div>
+        <div class="t"><span class="dot" id="d-cloud"></span>ThingsBoard Cloud</div>
+        <div class="m" id="m-cloud"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. The answer -->
+  <section class="panel" id="banner">
+    <div id="verdict">WAITING</div>
+    <div style="flex:1;min-width:240px">
+      <div class="meta" id="vmeta">No check yet. Press "Run pre-flight check".</div>
+      <ul id="reasons"></ul>
+      <div class="steps" id="steps" hidden></div>
+      <div id="warnbox" hidden style="margin-top:10px"><b>Warning only, arming is not blocked.</b> The decision to fly is the responsibility of the pilot.</div>
+      <div id="armbox" hidden style="margin-top:10px"><b>Arming is blocked by SkyCheck.</b> <button onclick="allowArming()">Allow arming</button></div>
+    </div>
+  </section>
+
+  <!-- Preparation, hidden while a check runs -->
+  <section class="panel" id="prep">
+    <h2>Before you start the check</h2>
+    <div class="prep">
+      <ol>
+        <li><b>Remove all 4 propellers.</b></li>
+        <li>Put the drone <b>level on a flat, hard floor</b>. A bed, a soft carpet or a shaky table changes the vibration.</li>
+        <li>Keep cables away from the motors, and remove anything that is stuck on them.</li>
+        <li>Keep the room quiet: the microphone listens too.</li>
+        <li>Connect the power bank to the ESP32, then the battery.</li>
+        <li>Stand at least 2 m away. <b>Do not touch or push the drone</b> until the check ends, about 45 seconds.</li>
+        <li>To stop at any moment, press <b>STOP motors</b>. Disconnect the battery before you touch a motor.</li>
+      </ol>
+      <div><div class="meta" style="margin-bottom:8px">Checked by the sensors now</div><div class="auto" id="auto"></div></div>
+    </div>
+  </section>
+
+  <!-- 3. Motors + battery/weather -->
+  <div class="grid">
+    <section class="panel">
+      <h2>Motors · top view (Quad-X)</h2>
+      <svg id="drone" viewBox="0 0 400 330" role="img" aria-label="Drone top view with motor health"></svg>
+      <div class="legend">
+        <span><i style="background:var(--ok)"></i>Good</span>
+        <span><i style="background:var(--watch)"></i>Watch</span>
+        <span><i style="background:var(--warn)"></i>Warning</span>
+        <span><i style="background:var(--fault)"></i>Fault</span>
+        <span><i style="background:var(--off)"></i>Not tested</span>
+      </div>
+      <table id="evid" style="margin-top:12px"></table>
+      <div class="meta" id="evidnote" style="margin-top:6px"></div>
+    </section>
+    <section class="panel">
+      <h2>Battery, weather and nodes</h2>
+      <div class="tiles">
+        <div class="tile" id="t-batt"><div class="meta" id="t-cells">Battery</div><div class="big num" id="v-batt">–</div><div class="meta num" id="v-batt2"></div></div>
+        <div class="tile" id="t-temp"><div class="meta">Temperature</div><div class="big num" id="v-temp">–</div><div class="meta num" id="v-temp2"></div></div>
+        <div class="tile" id="t-wind"><div class="meta">Wind</div><div class="big num" id="v-wind">–</div><div class="meta" id="v-wind2"></div></div>
+        <div class="tile"><div class="meta">Total checks</div><div class="big num" id="v-checks">0</div><div class="meta num" id="v-checks2"></div></div>
+        <div class="tile fc" id="t-fc"><div class="meta">Weather forecast · safe flying window</div>
+          <div class="big" id="v-fc" style="font-size:20px">Waiting for the weather service…</div><div class="meta" id="v-fc2"></div>
+          <table class="fct num" id="fct"></table><div class="meta" id="v-fc3"></div></div>
+      </div>
+      <div class="meta" style="margin-top:14px">Nodes (MQTT Last Will)</div>
+      <div class="chips" id="nodes"></div>
+    </section>
+  </div>
+
+  <!-- Live sensors -->
+  <section class="panel">
+    <h2>Live sensors · last 2 minutes <span id="livestate" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div class="sensors">
+      <div class="wide"><div class="head"><b>Vibration of the 4 motor sensors (g)</b><span class="meta">One lane per sensor, all with the same scale</span></div><div class="plot"><canvas id="g-vib"></canvas></div></div>
+      <div><div class="head"><b>Sound (dBFS)</b><span class="now num" id="n-mic">–</span></div><div class="plot"><canvas id="g-mic"></canvas></div></div>
+      <div><div class="head"><b>Battery current (A)</b><span class="now num" id="n-amp">–</span></div><div class="plot"><canvas id="g-amp"></canvas></div></div>
+      <div><div class="head"><b>Battery voltage (V)</b><span class="now num" id="n-volt">–</span></div><div class="plot"><canvas id="g-volt"></canvas></div></div>
+      <div><div class="head"><b>Temperature (°C)</b><span class="now num" id="n-temp">–</span></div><div class="plot"><canvas id="g-temp"></canvas></div></div>
+      <div><div class="head"><b>Humidity (%)</b><span class="now num" id="n-hum">–</span></div><div class="plot"><canvas id="g-hum"></canvas></div></div>
+    </div>
+    <div class="meta" style="margin-top:10px">Grey areas: the check is spinning the motor named there. Sound is relative to the microphone maximum, not calibrated dB.</div>
+  </section>
+
+  <!-- 4. Descriptive analysis -->
+  <div class="grid">
+    <section class="panel">
+      <h2>Vibration RMS per check (g)</h2>
+      <div class="chart"><canvas id="trend"></canvas></div>
+    </section>
+    <section class="panel">
+      <h2>Descriptive statistics · vibration RMS (g)</h2>
+      <table id="stats"></table>
+      <div class="meta" id="statsnote" style="margin-top:8px"></div>
+    </section>
+  </div>
+</main>
+<dialog id="warn" aria-labelledby="warn-t">
+  <h3 id="warn-t">The motors are about to spin</h3>
+  <ul>
+    <li>Remove all 4 propellers.</li>
+    <li>The drone is level on a flat, hard floor.</li>
+    <li>Stand at least 2 m away. Nobody touches or pushes it until the check ends.</li>
+    <li>If the propellers must stay on, keep a wide clear space around the drone.</li>
+  </ul>
+  <div class="meta">The 4 motors run one at a time, about 45 seconds in total. "STOP motors" stops them at once.</div>
+  <div class="btns"><button id="warn-no" autofocus>Cancel</button><button id="warn-yes" class="danger">Confirm, start the check</button></div>
+</dialog>
+<div class="toast" id="toast"></div>
+
+<script>
+const LEVEL_TEXT={U:"No baseline",N:"Not running",M:"Moved",A:"Good",B:"Watch",C:"Warning",D:"Fault"};
+const LEVEL_VAR={U:"--off",N:"--off",M:"--watch",A:"--ok",B:"--watch",C:"--warn",D:"--fault"};
+const POS={"1":[300,70],"3":[100,70],"2":[100,250],"4":[300,250]};   // ArduPilot Quad-X
+const NAME={"1":"Front-right","2":"Back-left","3":"Front-left","4":"Back-right"};
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt=(v,d=2)=>v==null||isNaN(v)?"–":Number(v).toFixed(d);
+const ago=ts=>{if(!ts)return "never";const s=Math.round(Date.now()/1000-ts);return s<60?`${s}s ago`:`${Math.round(s/60)} min ago`};
+const kb=b=>b==null?"–":b<1024?`${b} B`:`${(b/1024).toFixed(0)} KB`;
+const $=id=>document.getElementById(id);
+let lastId=null, trend;
+
+function toast(t){const e=$("toast");e.textContent=t;e.style.display="block";setTimeout(()=>e.style.display="none",3000)}
+function askSafe(){                         // resolves true only when Confirm is pressed
+  const d=$("warn");
+  return new Promise(done=>{
+    $("warn-yes").onclick=()=>d.close("yes"); $("warn-no").onclick=()=>d.close("no");
+    d.returnValue="no"; d.onclose=()=>done(d.returnValue==="yes"); d.showModal();
+  });
+}
+function themeLabel(){$("themebtn").textContent=document.documentElement.dataset.theme==="dark"?"Light":"Dark"}
+function flipTheme(){
+  const t=document.documentElement.dataset.theme==="dark"?"light":"dark";
+  document.documentElement.dataset.theme=t;localStorage.setItem("theme",t);themeLabel();
+  if(trend){trend.destroy();trend=null} for(const k in G){G[k].destroy();delete G[k]} drawLive(); tick();       // the chart reads its colours once
+}
+async function startTest(phase){
+  if(!await askSafe())return;
+  const r=await fetch("/api/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({phase,confirm:true})});
+  toast(r.ok?`${phase==="pre"?"Pre":"Post"}-flight check started`:((await r.json()).error||"Could not start"));
+}
+async function stopTest(){
+  try{const r=await fetch("/api/stop",{method:"POST"});if(!r.ok)throw 0;toast("Stop sent to the drone")}
+  catch(e){toast("STOP FAILED: disconnect the battery")}
+}
+async function allowArming(){
+  if(!confirm("The last check was NOT READY. Allow arming anyway?"))return;
+  const r=await fetch("/api/unlock",{method:"POST"});toast(r.ok?"Sent to the Pixhawk":"Failed");
+}
+async function saveBaseline(){
+  if(!confirm("Save the last 10 checks as the healthy baseline?\n\nOnly if all 4 motors are healthy and have no tape."))return;
+  const r=await fetch("/api/baseline",{method:"POST"});const j=await r.json();
+  toast(r.ok?"Baseline saved":(j.error||"Failed"));
+}
+
+function renderPipe(s){
+  const p=s.pipeline, nodes=s.nodes;
+  const sensorNodes=Object.keys(nodes).filter(n=>n!=="fog");
+  const online=sensorNodes.filter(n=>nodes[n].state==="online").length;
+  $("d-edge").className="dot "+(online===sensorNodes.length&&online?"on":online?"bad":"");
+  const red=p.edge_raw_bytes&&p.edge_payload_bytes?(100*(1-p.edge_payload_bytes/p.edge_raw_bytes)):null;
+  $("m-edge").innerHTML=`<div><span>Nodes online</span><b>${online} / ${sensorNodes.length}</b></div>
+    <div><span>Sent per test</span><b class="num">${kb(p.edge_payload_bytes)}</b></div>
+    <div><span>Raw kept on board</span><b class="num">${kb(p.edge_raw_bytes)}${red!=null?` (−${red.toFixed(1)}%)`:""}</b></div>`;
+  $("l-mqtt").className="link"+(p.msgs_per_min>0?" live":"");
+  $("l-mqtt-t").textContent=`${p.msgs_per_min} msg/min`;
+  $("d-fog").className="dot "+(p.mqtt_connected?"on":"bad");
+  $("m-fog").innerHTML=`<div><span>Broker</span><b>${p.mqtt_connected?"connected":"down"}</b></div>
+    <div><span>Decision time</span><b class="num">${p.decision_ms==null?"–":p.decision_ms+" ms"}</b></div>
+    <div><span>Checks stored (SQLite)</span><b class="num">${s.stats?s.stats.checks:0}</b></div>`;
+  const c=p.cloud;
+  $("l-http").className="link"+(c.enabled&&c.last_ok_ts&&Date.now()/1000-c.last_ok_ts<120?" live":"");
+  $("l-http-t").textContent=c.enabled?`${c.sent} uploads`:"off";
+  $("d-cloud").className="dot "+(!c.enabled?"":c.last_error?"bad":c.sent?"on":"");
+  $("m-cloud").innerHTML=c.enabled?`<div><span>Uploads OK</span><b class="num">${c.sent}</b></div>
+    <div><span>Failed</span><b class="num">${c.failed}</b></div>
+    <div><span>Last upload</span><b>${ago(c.last_ok_ts)}</b></div>`
+    :`<div><span>Status</span><b>not configured</b></div><div class="meta" style="display:block">Set TB_TOKEN to send each check to the cloud.</div>`;
+}
+
+let bannerKey=null,popNext=false;
+const pop=()=>{const p=popNext||$("banner").classList.contains("pop");popNext=false;return p?" pop":""};
+function renderBanner(s){
+  const L=s.latest,b=$("banner"),R=s.run||{};
+  $("armbox").hidden=R.active||!(s.arm&&s.arm.locked);
+  $("warnbox").hidden=!!(R.active||R.error||!L||L.decision!=="CAUTION"||(s.arm&&s.arm.locked));
+  const key=R.active?"run":R.error?"err"+R.error:L?L.id+L.decision:"";
+  if(key!==bannerKey){bannerKey=key;b.classList.remove("pop");void b.offsetWidth;popNext=true}
+  $("verdict").className=R.active?"pulse":"";$("steps").hidden=!R.active;$("prep").hidden=!!R.active;
+  if(R.active){b.className="panel";$("verdict").textContent="TESTING";$("vmeta").textContent=R.step;$("reasons").innerHTML="";
+    const at=R.motor?s.active_motors.indexOf(R.motor)+1:0;
+    const h=["Room noise",...s.active_motors.map(m=>"Motor "+m)].map((t,i)=>`<div class="${i<at?"done":i===at?"now":""}"><i></i>${t}</div>`).join("");
+    if($("steps").dataset.at!==String(at)){$("steps").dataset.at=at;$("steps").innerHTML=h}
+    return}
+  $("steps").dataset.at="";
+  if(R.error==="stopped by the user"){b.className="panel notready"+pop();$("verdict").textContent="STOPPED";$("vmeta").textContent="You stopped the check. Run it again to get a result.";$("reasons").innerHTML="";return}
+  if(R.error){b.className="panel notready"+pop();$("verdict").textContent="NOT TESTED";$("vmeta").textContent="The check could not finish, so there is no new result. Do not fly.";
+    $("reasons").innerHTML="<li></li>";$("reasons").firstChild.textContent=R.error==="Pixhawk refused the motor test"?"The Pixhawk refused to spin the motor. Disconnect its battery and USB for 5 seconds, connect the battery, then run the check again.":R.error;return}
+  if(!L){b.className="panel";return}
+  b.className="panel "+({READY:"ready",CAUTION:"caution"}[L.decision]||"notready")+pop();
+  $("verdict").textContent=L.decision;
+  let m=`${L.phase==="post"?"Post":"Pre"}-flight check #${L.id} · ${new Date(L.ts*1000).toLocaleTimeString()}`;
+  if(L.decision!=="NOT READY"&&L.valid_until)m+=` · valid for ${Math.max(0,Math.round((L.valid_until-s.now)/60))} more min`;
+  $("vmeta").textContent=m;
+  $("reasons").innerHTML=L.reasons.map(r=>`<li>${r}</li>`).join("")||"<li>All tested motors, weather and battery are inside limits</li>";
+}
+
+let droneSig="",last=null;
+function spinning(){                                     // from the measured current, not from a timer
+  const a=S.filter(x=>x.amp!=null);if(!a.length)return true;
+  return a[a.length-1].amp>Math.min(...a.map(x=>x.amp))+.1;
+}
+function renderDrone(s){
+  const R=s.run||{}, M=s.latest&&!R.active?s.latest.motors:{}, act=s.active_motors, on=R.active&&R.motor&&spinning()?R.motor:null;
+  const sig=JSON.stringify([M,act,on,R.active&&R.motor,document.documentElement.dataset.theme]);
+  if(sig===droneSig)return; droneSig=sig;                  // redraw only on a change, so animations run smoothly
+  const line=css("--line"),text=css("--text"),muted=css("--muted"),soft=css("--soft");
+  let g=`<line x1="100" y1="70" x2="300" y2="250" stroke="${line}" stroke-width="10" stroke-linecap="round"/>
+    <line x1="300" y1="70" x2="100" y2="250" stroke="${line}" stroke-width="10" stroke-linecap="round"/>
+    <rect x="165" y="125" width="70" height="70" rx="12" fill="${soft}" stroke="${line}" stroke-width="2"/>
+    <text x="200" y="157" text-anchor="middle" fill="${muted}" font-size="11">FRONT</text>
+    <path d="M192 172 L200 162 L208 172" fill="none" stroke="${muted}" stroke-width="2"/>`;
+  if(on){const [x,y]=POS[on];g+=`<line class="flow" x1="200" y1="160" x2="${x}" y2="${y}" stroke="${css("--accent")}" stroke-width="5"/>
+    <rect x="165" y="125" width="70" height="70" rx="12" fill="${soft}" stroke="${css("--accent")}" stroke-width="2"/><text x="200" y="165" text-anchor="middle" fill="${text}" font-size="12" font-weight="600">power</text>`}
+  for(const m of ["1","2","3","4"]){
+    const [x,y]=POS[m], r=M[m], tested=act.includes(m)&&r;
+    const col=tested?css(LEVEL_VAR[r.level]):css("--off");
+    const below=y>160, bad=tested&&"CD".includes(r.level), now=on===m;
+    if(bad)g+=`<circle class="ring" cx="${x}" cy="${y}" r="44" fill="none" stroke="${col}" stroke-width="4"/>`;
+    if(now)g+=`<circle class="rotor" cx="${x}" cy="${y}" r="51" fill="none" stroke="${css("--accent")}" stroke-width="5" stroke-linecap="round" stroke-dasharray="54 53"/>`;
+    g+=`<g class="${bad?"shake":""}"><circle cx="${x}" cy="${y}" r="44" fill="${css("--panel")}"/><circle cx="${x}" cy="${y}" r="44" fill="${col}" fill-opacity="${tested?.16:.08}" stroke="${col}" stroke-width="${tested&&"CD".includes(r.level)?4:2}"/>
+      <text x="${x}" y="${y-6}" text-anchor="middle" fill="${text}" font-size="15" font-weight="700">M${m}</text>
+      <text x="${x}" y="${y+14}" text-anchor="middle" fill="${tested?col:muted}" font-size="12" font-weight="600">${tested?LEVEL_TEXT[r.level]+(r.health!=null?` ${r.health}%`:""):now?"spinning":R.active?(R.motor&&act.indexOf(m)<act.indexOf(R.motor)?"measured":"waiting"):(act.includes(m)?"no data":"not tested")}</text></g>
+      <text x="${x}" y="${below?y+62:y-52}" text-anchor="middle" fill="${muted}" font-size="11">${NAME[m]}${tested?` · ${fmt(r.rms,2)} g${r.ratio!=null?` · ${fmt(r.ratio,1)}x`:""}`:""}</text>`;
+  }
+  $("drone").innerHTML=g;
+  const cols=["vibration","pattern","sound","current"], ms=["1","2","3","4"].filter(m=>M[m]&&M[m].evidence);
+  $("evid").innerHTML=ms.length?`<tr><th>Evidence of a fault</th>${cols.map(c=>`<th>${c}</th>`).join("")}<th>health</th></tr>`+
+    ms.map(m=>`<tr><td>M${m} ${NAME[m]}</td>${cols.map(c=>{const v=M[m].evidence[c];return `<td style="${v>=.3?"font-weight:700;color:"+css("--fault"):""}">${v==null?"–":Math.round(100*v)+"%"}</td>`}).join("")}<td><b>${M[m].health==null?"repeat":M[m].health+"%"}</b></td></tr>`).join(""):"";
+  $("evidnote").textContent=ms.length?"All sources are joined into one health score. It is an index, not a probability.":"";
+}
+
+function renderAuto(s){
+  const now=s.now,p=s.power,fresh=p&&now-p.ts<6,v=S.filter(x=>x.vib).slice(-9),e=s.nodes.motor_node;
+  const vOk=v.length&&Date.now()/1000+off-v[v.length-1].t<4&&v.every(x=>x.vib.every(y=>y!=null));
+  const still=vOk&&v.every(x=>Math.max(...x.vib)<.015),busy=(s.run||{}).active;
+  const row=(ok,t)=>`<div class="${ok?"y":"n"}"><span class="mark">${ok?"✓":"!"}</span>${t}</div>`;
+  const h=row(e&&e.state==="online","ESP32 connected")+row(vOk,"4 vibration sensors answer")+
+    (busy?"":row(still,still?"Drone is still":"Drone is moving or no data"))+
+    row(fresh&&p.voltage>=s.limits.vmin,fresh?`Battery ${fmt(p.voltage,2)} V (minimum ${fmt(s.limits.vmin,1)} V)`:"Battery not connected");
+  if($("auto").dataset.h!==h){$("auto").dataset.h=h;$("auto").innerHTML=h}
+}
+
+function renderSide(s,st){
+  const p=s.power,w=s.weather,lim=s.limits;
+  if(p){const bad=p.voltage<lim.vmin;$("t-cells").textContent=`Battery (${p.cells||3}S)`;$("t-batt").className="tile"+(bad?" bad":"");
+    $("v-batt").innerHTML=`${fmt(p.voltage,2)} <span class="unit">V</span>`;
+    $("v-batt2").textContent=`${fmt(p.voltage/(p.cells||3),2)} V/cell · ${fmt(p.current,1)} A · min ${fmt(lim.vmin,1)} V`;}
+  if(w){const tb=w.temp_c<lim.temp[0]||w.temp_c>lim.temp[1];$("t-temp").className="tile"+(tb?" bad":"");
+    $("v-temp").innerHTML=`${fmt(w.temp_c,1)} <span class="unit">°C</span>`;
+    $("v-temp2").textContent=`Humidity ${fmt(w.humidity,0)}%${w.sensor?` · ${w.sensor} sensor`:""}`;
+    const wb=w.wind_ms!=null&&w.wind_ms>lim.wind_max,gb=w.gust_ms>lim.wind_max;$("t-wind").className="tile"+(wb?" bad":gb?" watch":"");
+    $("v-wind").innerHTML=w.wind_ms==null?"–":`${fmt(w.wind_ms,1)} <span class="unit">m/s</span>`;
+    $("v-wind2").textContent=`gusts ${fmt(w.gust_ms,1)} · limit ${lim.wind_max} · Open-Meteo.com`;}
+  renderForecast(w&&w.forecast);
+  if(st){$("v-checks").textContent=st.checks;
+    $("v-checks2").textContent=st.checks?`${st.ready} READY, the rest CAUTION or NOT READY`:"";}
+  $("nodes").innerHTML=Object.entries(s.nodes).map(([n,v])=>
+    `<span class="chip"><span class="dot ${v.state==="online"?"on":v.state==="offline"?"bad":""}"></span>${n.replace("_"," ")}</span>`).join("");
+}
+
+function renderForecast(f){
+  if(!f)return;
+  const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",hour12:false});
+  const cols=[["Now",f.now],["+1 h · "+hm(f.h1.t),f.h1],["+2 h · "+hm(f.h2.t),f.h2]];
+  const lw=f.limit_ms,[t0,t1]=f.temp_limits;
+  const cell=(v,d,over)=>`<td class="${over?"over":""}">${v==null?"–":fmt(v,d)}</td>`;
+  $("fct").innerHTML=`<tr><th></th>${cols.map(c=>`<th>${c[0]}</th>`).join("")}</tr>`+
+    `<tr><td>Temperature (°C)</td>${cols.map(c=>cell(c[1].temp_c,1,c[1].temp_c<t0||c[1].temp_c>t1)).join("")}</tr>`+
+    `<tr><td>Wind (m/s)</td>${cols.map(c=>cell(c[1].wind_ms,1,c[1].wind_ms>lw)).join("")}</tr>`+
+    `<tr><td>Wind gusts (m/s)</td>${cols.map(c=>cell(c[1].gust_ms,1,c[1].gust_ms>lw)).join("")}</tr>`;
+  let head,sub;
+  if(f.safe_now){
+    const lim=f.whole_horizon;
+    head=lim?`Safe to fly until at least ${hm(f.safe_until)}`:`Safe to fly until about ${hm(f.safe_until)}`;
+    sub=lim?`No forecast hour up to ${hm(f.safe_until)} (end of the forecast checked) is over the limits`:`About ${Math.floor(f.safe_minutes/60)} h ${f.safe_minutes%60} min left · then ${f.reason}`;
+  }else{
+    head="Not a good time to fly";
+    sub=`${f.reason} · `+(f.next_safe?`next safe hour about ${hm(f.next_safe)}`:`no safe hour in the forecast checked`);
+  }
+  $("t-fc").className="tile fc"+(f.safe_now?"":" watch");
+  $("v-fc").textContent=head;$("v-fc2").textContent=sub;
+  $("v-fc3").textContent=`Limits: wind and gusts ≤ ${lw} m/s, temperature ${t0}–${t1} °C · advice only, never blocks the check · updated ${hm(f.ts)} · Weather data by Open-Meteo.com`;
+}
+
+function renderStats(st,act){
+  const rows=act.map(m=>{const r=st.motors[m]&&st.motors[m].rms;
+    return `<tr><td><span style="color:${css("--m"+m)}">●</span> M${m}</td>${r?`<td>${r.n}</td><td>${fmt(r.mean,3)}</td><td>${fmt(r.std,3)}</td><td>${fmt(r.min,3)}</td><td>${fmt(r.max,3)}</td>`:"<td colspan=5>no data</td>"}</tr>`}).join("");
+  $("stats").innerHTML=`<tr><th>Motor</th><th>n</th><th>Mean</th><th>Std</th><th>Min</th><th>Max</th></tr>${rows}`;
+  const pre=act.map(m=>st.motors[m]&&st.motors[m].rms_pre&&st.motors[m].rms_pre.mean).filter(v=>v!=null);
+  const post=act.map(m=>st.motors[m]&&st.motors[m].rms_post&&st.motors[m].rms_post.mean).filter(v=>v!=null);
+  const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+  $("statsnote").textContent=pre.length&&post.length?`Mean RMS pre-flight ${fmt(avg(pre),3)} g · post-flight ${fmt(avg(post),3)} g (${(100*(avg(post)/avg(pre)-1)).toFixed(1)}%)`:"Pre vs post comparison appears after both kinds of check.";
+}
+
+async function renderTrend(act){
+  const h=await (await fetch("/api/history?n=20")).json();
+  const ds=act.map(m=>({label:"M"+m,data:h.map(c=>c.motors[m]?c.motors[m].rms:null),
+    borderColor:css("--m"+m),backgroundColor:css("--m"+m),tension:.25,pointRadius:3,spanGaps:true}));
+  const labels=h.map(c=>"#"+c.id);
+  if(!trend){
+    trend=new Chart($("trend"),{type:"line",data:{labels,datasets:ds},options:{animation:false,maintainAspectRatio:false,
+      plugins:{legend:{position:"bottom",labels:{boxWidth:10,color:css("--muted")}}},
+      scales:{x:{ticks:{color:css("--muted")},grid:{display:false}},y:{ticks:{color:css("--muted")},grid:{color:css("--line")},title:{display:true,text:"g",color:css("--muted")}}}}});
+  }else{trend.data.labels=labels;trend.data.datasets=ds;trend.update()}
+}
+
+async function tick(){
+  try{
+    const [s,st]=await Promise.all([fetch("/api/latest?v=__PAGE_VERSION__").then(r=>{if(r.status===401)location="/login";return r.json()}),fetch("/api/stats").then(r=>r.json())]);
+    s.stats=st;
+    last=s;renderPipe(s);renderBanner(s);renderDrone(s);renderAuto(s);renderSide(s,st);renderStats(st,s.active_motors);
+    const id=s.latest&&s.latest.id;
+    if(id!==lastId||!trend){lastId=id;await renderTrend(s.active_motors)}
+  }catch(e){$("d-fog").className="dot bad";console.error(e)}
+}
+
+// ---- live graphs: new samples twice per second, last 2 minutes
+const WIN=120, G={}, SERIES={vib:4,mic:1,amp:1,volt:1,temp:1,hum:1};
+const RANGE={vib:[0,.2],mic:[-65,-35],amp:[0,1],volt:[14.8,16.8],temp:[15,35],hum:[0,100]}, DIG={vib:3,mic:1,amp:2,volt:2,temp:1,hum:0};
+let S=[], tLast=0, off=0;
+const shade={id:"shade",beforeDatasetsDraw(c){        // which motor the check is spinning
+  const a=c.chartArea,x=c.scales.x,ctx=c.ctx,now=Date.now()/1000+off;let i=0;
+  ctx.save();ctx.beginPath();ctx.rect(a.left,a.top,a.width,a.height);ctx.clip();
+  while(i<S.length){const m=S[i].spin;let j=i;while(j+1<S.length&&S[j+1].spin===m)j++;
+    if(m){const l=x.getPixelForValue(S[i].t-now),r=x.getPixelForValue(S[j].t-now);
+      ctx.fillStyle=css("--off");ctx.globalAlpha=.16;ctx.fillRect(l,a.top,r-l,a.height);ctx.globalAlpha=1;
+      if(c.canvas.id==="g-vib"&&r-l>60){ctx.fillStyle=css("--text");ctx.font="600 12px system-ui";ctx.textAlign="center";ctx.fillText("M"+m+" spins",(l+r)/2,a.top+14)}}
+    i=j+1}
+  ctx.restore()}};
+let vibNow=null;
+const lanes={id:"lanes",afterDatasetsDraw(c){           // name and value of each sensor, inside its own lane
+  const ctx=c.ctx,a=c.chartArea;ctx.save();ctx.textAlign="left";ctx.textBaseline="top";
+  [1,2,3,4].forEach(m=>{const y=c.scales["y"+m],v=vibNow&&vibNow[m-1],t=`M${m} ${NAME[m]}   ${v==null?"no data":v.toFixed(3)+" g"}`;
+    ctx.font="600 13px system-ui";const w=ctx.measureText(t).width;
+    ctx.globalAlpha=.85;ctx.fillStyle=css("--panel");ctx.fillRect(a.left+6,y.top+3,w+34,20);ctx.globalAlpha=1;
+    ctx.fillStyle=css("--m"+m);ctx.fillRect(a.left+10,y.top+11,16,4);ctx.fillStyle=css("--text");ctx.fillText(t,a.left+32,y.top+6)});
+  ctx.restore()}};
+function liveChart(k){
+  const mu=css("--muted"),many=SERIES[k]>1;
+  const ys=many?Object.fromEntries([4,3,2,1].map(m=>["y"+m,{stack:"lanes",stackWeight:1,offset:false,min:0,max:.025,ticks:{color:mu,stepSize:.025,
+      callback:v=>v===0&&m!==4?"":v},grid:{color:css("--line")},border:{color:css("--line")}}]))
+    :{y:{suggestedMin:RANGE[k][0],suggestedMax:RANGE[k][1],ticks:{color:mu,maxTicksLimit:4},grid:{color:css("--line")}}};
+  return new Chart($("g-"+k),{type:"line",plugins:many?[shade,lanes]:[shade],
+    data:{datasets:Array.from({length:SERIES[k]},(_,i)=>{const c=css(many?"--m"+(i+1):"--accent");
+      return {yAxisID:many?"y"+(i+1):"y",label:many?`M${i+1} ${NAME[i+1]}`:"",data:[],borderColor:c,backgroundColor:c,borderWidth:2,pointRadius:0,pointHitRadius:8,spanGaps:false}})},
+    options:{animation:false,parsing:false,normalized:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
+      plugins:{legend:{display:false},tooltip:{callbacks:{title:t=>`${Math.round(-t[0].parsed.x)} s ago`,label:t=>`${t.dataset.label?t.dataset.label+": ":""}${t.parsed.y.toFixed(DIG[k])}`}}},
+      scales:{x:{type:"linear",min:-WIN,max:0,ticks:{stepSize:many?20:60,color:mu,callback:v=>v?`${v} s`:"now"},grid:{display:false}},...ys}}});
+}
+function drawLive(){
+  const now=Date.now()/1000+off;
+  for(const k in SERIES){
+    if(!G[k])G[k]=liveChart(k);
+    const p=S.filter(s=>s[k]!=null), gap=k==="temp"||k==="hum"?15:5;
+    G[k].data.datasets.forEach((d,i)=>{d.data=[];let t0=null;
+      for(const s of p){if(t0!=null&&s.t-t0>gap)d.data.push({x:t0+.1-now,y:NaN});          // a dropped sensor shows as a gap
+        const y=SERIES[k]>1?s[k][i]:s[k];d.data.push({x:s.t-now,y:y==null?NaN:y});t0=s.t}});
+    const L=p[p.length-1],fresh=L&&now-L.t<gap;
+    if(k==="vib")vibNow=fresh?L.vib:null;
+    else $("n-"+k).textContent=fresh?fmt(L[k],DIG[k]):"no data";
+    if(k==="vib"){                                     // one common scale that follows the largest movement
+      const top=Math.max(.02,...p.filter(s=>now-s.t<WIN).map(s=>Math.max(...s.vib)))*1.1,max=[.025,.05,.1,.15,.2,.25,.3,.4,.5,.75,1,1.5,2,4,8].find(v=>v>=top)||16;
+      [1,2,3,4].forEach(m=>{const y=G.vib.options.scales["y"+m];y.max=max;y.ticks.stepSize=max});
+    }
+    G[k].update("none");
+  }
+  const v=S.filter(s=>s.vib).pop();
+  $("livestate").textContent=v&&now-v.t<5?"":"· vibration is not arriving";
+}
+async function liveTick(){
+  try{
+    const r=await fetch("/api/live?since="+tLast);if(!r.ok)throw 0;
+    const j=await r.json();off=j.now-Date.now()/1000;
+    if(j.samples.length){S.push(...j.samples);tLast=S[S.length-1].t}
+    S=S.filter(s=>s.t>j.now-WIN-5);
+  }catch(e){}
+  if(last){const z=S[S.length-1];                       // follow the motor without waiting for the 2 s refresh
+    if(z&&last.run&&last.run.active&&z.spin)last.run.motor=z.spin; renderDrone(last);renderBanner(last);last.now=Date.now()/1000+off;renderAuto(last)}
+  drawLive();setTimeout(liveTick,500);
+}
+themeLabel();liveTick();tick();setInterval(tick,2000);
+</script>
+</body>
+</html>

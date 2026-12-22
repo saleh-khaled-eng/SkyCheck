@@ -40,3 +40,11 @@ data/raw/*.bin
 Thumbs.db
 .vscode/
 .idea/
+
+# Final implementation (final/)
+wifi_secrets.h
+mqtt_secrets.h
+ca_cert.h
+final/3_dashboard/broker/passwords
+final/3_dashboard/broker/certs/
+*.db

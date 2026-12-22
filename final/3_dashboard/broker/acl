@@ -1,0 +1,22 @@
+# Only the fog may publish the decision and commands (least privilege).
+user fog
+topic readwrite skycheck/#
+
+user motor_node
+# the ESP32 is also the link to the Pixhawk (TELEM2)
+topic write skycheck/fc/#
+topic write skycheck/motor_node/#
+topic write skycheck/node/motor_node/status
+topic read  skycheck/cmd/#
+# the node shows the verdict on its LEDs and buzzer
+topic read  skycheck/status
+
+user weather_node
+topic write skycheck/weather_node/#
+topic write skycheck/node/weather_node/status
+
+user fc_bridge
+topic read  skycheck/cmd/motor
+topic read  skycheck/fc/power
+topic write skycheck/fc/#
+topic write skycheck/node/fc_bridge/status
